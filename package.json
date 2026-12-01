@@ -7,6 +7,7 @@
   },
   "files": [
     "openapi",
+    "asyncapi",
     "src",
     "prisma",
     "dist",
@@ -26,14 +27,16 @@
     "./*": {
       "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
-    }
+    },
+    "./asyncapi/*": "./asyncapi/*"
   },
   "scripts": {
     "build": "tsc",
     "prepare": "npm run build",
     "reunir": "node scripts/reunir.mjs",
     "conferir": "node scripts/reunir.mjs --conferir",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "validar:asyncapi": "npx --yes @asyncapi/cli@6.3.1 validate asyncapi/prdal.yaml"
   },
   "devDependencies": {
     "openapi-typescript": "^7.13.0",
