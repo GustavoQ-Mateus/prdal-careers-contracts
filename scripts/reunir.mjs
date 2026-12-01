@@ -35,7 +35,9 @@ export async function reunir(raiz = raizPacote, apps, conferir = false) {
   const schema = apps ? path.join(apps, 'api/prisma/schema.prisma') : path.join(raiz, 'prisma/schema.prisma');
   arquivos.set('prisma/schema.prisma', (await readFile(schema, 'utf8')).replace(/\r\n/g, '\n'));
   const nomes = [...arquivos.keys()].filter((nome) => nome.startsWith('src/')).map((nome) => path.basename(nome, '.ts'));
-  arquivos.set('src/index.ts', nomes.map((nome) => `export type { paths as ${nome.replace(/-([a-z])/g, (_, letra) => letra.toUpperCase())}Paths, components as ${nome.replace(/-([a-z])/g, (_, letra) => letra.toUpperCase())}Components } from './${nome}.js';`).join('\n') + "\nexport type HealthResponse = import('./api.js').components['schemas']['HealthResponseDto'];\n");
+  arquivos.set('src/index.ts', nomes.map((nome) => `export type { paths as ${nome.replace(/-([a-z])/g, (_, letra) => letra.toUpperCase())}Paths, components as ${nome.replace(/-([a-z])/g, (_, letra) => letra.toUpperCase())}Components } from './${nome}.js';`).join('\n') + "\nexport type HealthResponse = import('./api.js').components['schemas']['HealthResponseDto'];\nexport * from './mensageria.js';\n");
+  const mensageria = await readFile(path.join(raizPacote, 'src/mensageria.ts'), 'utf8');
+  arquivos.set('src/mensageria.ts', mensageria.replace(/\r\n/g, '\n'));
   const divergentes = [];
   for (const [nome, conteudo] of arquivos) {
     const destino = path.join(raiz, nome);
