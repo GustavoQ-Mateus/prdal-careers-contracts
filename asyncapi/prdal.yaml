@@ -1,0 +1,406 @@
+asyncapi: 3.1.0
+info:
+  title: PRDAL Careers, mensageria
+  version: 2.1.0
+  description: |
+    Mensagens trocadas pelo RabbitMQ local e pelo SQS na nuvem, conforme a ADR 0042.
+    Jobs vão da api para o worker pela exchange `prdal.jobs`. Eventos de domínio saem pela outbox do worker
+    na exchange `prdal.eventos`, com uma fila por consumidor. Toda mensagem leva os cabeçalhos `mensagemId`,
+    `correlacaoId` e `ocorridoEm`, e o consumidor é idempotente pelo `mensagemId`.
+defaultContentType: application/json
+
+servers:
+  local:
+    host: 127.0.0.1:5672
+    protocol: amqp
+    protocolVersion: 0.9.1
+    description: RabbitMQ do Docker Compose do prdal-careers-infra.
+
+channels:
+  jobs:
+    address: prdal.jobs
+    description: Exchange direct `prdal.jobs`, ligada à fila quorum `prdal.jobs` pela chave `prdal.jobs`.
+    messages:
+      job:
+        $ref: '#/components/messages/Job'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: prdal.jobs
+          type: direct
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  jobsDlq:
+    address: prdal.jobs.dlq
+    description: |
+      Fila de mensagens mortas dos jobs. A mensagem chega pela exchange `prdal.jobs.dlx` quando passa de
+      `x-delivery-limit` entregas, igual a `WORKER_MAX_TENTATIVAS`, e mantém o corpo e os cabeçalhos originais.
+    messages:
+      job:
+        $ref: '#/components/messages/Job'
+    bindings:
+      amqp:
+        is: queue
+        queue:
+          name: prdal.jobs.dlq
+          durable: true
+          exclusive: false
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  curriculoGerado:
+    address: curriculo.gerado
+    description: Chave `curriculo.gerado` na exchange topic `prdal.eventos`. Filas `prdal.eventos.conversa` e `prdal.eventos.webhook`.
+    messages:
+      curriculoGerado:
+        $ref: '#/components/messages/CurriculoGerado'
+    bindings:
+      $ref: '#/components/channelBindings/eventos'
+  curriculoFalhou:
+    address: curriculo.falhou
+    description: Chave `curriculo.falhou` na exchange topic `prdal.eventos`.
+    messages:
+      curriculoFalhou:
+        $ref: '#/components/messages/CurriculoFalhou'
+    bindings:
+      $ref: '#/components/channelBindings/eventos'
+  oportunidadeRegistrada:
+    address: oportunidade.registrada
+    description: Chave `oportunidade.registrada` na exchange topic `prdal.eventos`.
+    messages:
+      oportunidadeRegistrada:
+        $ref: '#/components/messages/OportunidadeRegistrada'
+    bindings:
+      $ref: '#/components/channelBindings/eventos'
+  demoSinais:
+    address: prdal.demo.sinais
+    description: |
+      Só de demonstração, spec v2.1.0, atrás de `DEMO_GRAFO=1`. Exchange fanout não durável, mensagens não
+      persistentes e TTL curto. A api consome por uma fila exclusiva e temporária e repassa ao navegador por SSE
+      em `GET /demo/sinais`. O sinal nunca carrega conteúdo de mensagem, currículo ou dado pessoal.
+    messages:
+      sinal:
+        $ref: '#/components/messages/Sinal'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: prdal.demo.sinais
+          type: fanout
+          durable: false
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+operations:
+  publicarJob:
+    action: send
+    channel:
+      $ref: '#/channels/jobs'
+    summary: A api publica um job pendente, com confirmação do broker e mensagem persistente.
+    bindings:
+      $ref: '#/components/operationBindings/persistente'
+    messages:
+      - $ref: '#/channels/jobs/messages/job'
+  consumirJob:
+    action: receive
+    channel:
+      $ref: '#/channels/jobs'
+    summary: O worker consome da fila `prdal.jobs` com prefetch igual à concorrência.
+    messages:
+      - $ref: '#/channels/jobs/messages/job'
+  receberJobMorto:
+    action: receive
+    channel:
+      $ref: '#/channels/jobsDlq'
+    summary: Inspeção e reprocessamento manual dos jobs que esgotaram as tentativas.
+    messages:
+      - $ref: '#/channels/jobsDlq/messages/job'
+  publicarCurriculoGerado:
+    action: send
+    channel:
+      $ref: '#/channels/curriculoGerado'
+    summary: O publicador da outbox no worker publica o evento gravado na transação que concluiu a geração.
+    bindings:
+      $ref: '#/components/operationBindings/persistente'
+    messages:
+      - $ref: '#/channels/curriculoGerado/messages/curriculoGerado'
+  consumirCurriculoGeradoNaConversa:
+    action: receive
+    channel:
+      $ref: '#/channels/curriculoGerado'
+    summary: Fila `prdal.eventos.conversa`. Registra a conclusão na conversa do copiloto.
+    messages:
+      - $ref: '#/channels/curriculoGerado/messages/curriculoGerado'
+  consumirCurriculoGeradoNoWebhook:
+    action: receive
+    channel:
+      $ref: '#/channels/curriculoGerado'
+    summary: Fila `prdal.eventos.webhook`. Envia o POST assinado com HMAC SHA-256 à URL do usuário.
+    messages:
+      - $ref: '#/channels/curriculoGerado/messages/curriculoGerado'
+  publicarCurriculoFalhou:
+    action: send
+    channel:
+      $ref: '#/channels/curriculoFalhou'
+    summary: O publicador da outbox publica a falha definitiva de uma geração.
+    bindings:
+      $ref: '#/components/operationBindings/persistente'
+    messages:
+      - $ref: '#/channels/curriculoFalhou/messages/curriculoFalhou'
+  publicarOportunidadeRegistrada:
+    action: send
+    channel:
+      $ref: '#/channels/oportunidadeRegistrada'
+    summary: O publicador da outbox publica o registro de uma oportunidade.
+    bindings:
+      $ref: '#/components/operationBindings/persistente'
+    messages:
+      - $ref: '#/channels/oportunidadeRegistrada/messages/oportunidadeRegistrada'
+  publicarSinal:
+    action: send
+    channel:
+      $ref: '#/channels/demoSinais'
+    summary: Os serviços com `DEMO_GRAFO=1` emitem sinais da topologia viva.
+    bindings:
+      $ref: '#/components/operationBindings/transiente'
+    messages:
+      - $ref: '#/channels/demoSinais/messages/sinal'
+  consumirSinal:
+    action: receive
+    channel:
+      $ref: '#/channels/demoSinais'
+    summary: A api repassa os sinais por SSE em `GET /demo/sinais`.
+    messages:
+      - $ref: '#/channels/demoSinais/messages/sinal'
+
+components:
+  channelBindings:
+    eventos:
+      amqp:
+        is: routingKey
+        exchange:
+          name: prdal.eventos
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+
+  operationBindings:
+    persistente:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+    transiente:
+      amqp:
+        deliveryMode: 1
+        bindingVersion: 0.3.0
+
+  messages:
+    Job:
+      name: job
+      title: Job pendente
+      headers:
+        $ref: '#/components/schemas/Cabecalhos'
+      payload:
+        $ref: '#/components/schemas/Job'
+    CurriculoGerado:
+      name: curriculo.gerado
+      title: Currículo gerado
+      headers:
+        $ref: '#/components/schemas/Cabecalhos'
+      payload:
+        $ref: '#/components/schemas/CurriculoGerado'
+    CurriculoFalhou:
+      name: curriculo.falhou
+      title: Geração de currículo falhou
+      headers:
+        $ref: '#/components/schemas/Cabecalhos'
+      payload:
+        $ref: '#/components/schemas/CurriculoFalhou'
+    OportunidadeRegistrada:
+      name: oportunidade.registrada
+      title: Oportunidade registrada
+      headers:
+        $ref: '#/components/schemas/Cabecalhos'
+      payload:
+        $ref: '#/components/schemas/OportunidadeRegistrada'
+    Sinal:
+      name: sinal
+      title: Sinal do grafo vivo, só de demonstração
+      headers:
+        $ref: '#/components/schemas/Cabecalhos'
+      payload:
+        $ref: '#/components/schemas/Sinal'
+
+  schemas:
+    Cabecalhos:
+      type: object
+      additionalProperties: false
+      required: [mensagemId, correlacaoId, ocorridoEm]
+      properties:
+        mensagemId:
+          type: string
+          format: uuid
+          description: Identidade da mensagem. O consumidor usa para descartar a entrega repetida.
+        correlacaoId:
+          type: string
+          minLength: 1
+          description: Mesmo valor do pedido HTTP que originou a mensagem, propagado por api, fila, worker, ai-service e doc-service.
+        ocorridoEm:
+          type: string
+          format: date-time
+          description: Instante em UTC em que o fato aconteceu.
+    TipoJob:
+      type: string
+      enum:
+        - gerar_curriculo
+        - extrair_keywords
+        - importar_lote
+        - reindexar_contexto
+        - empacotar_curriculo
+        - exportar_dados
+        - excluir_conta
+        - sincronizar_lembrete
+    Job:
+      type: object
+      additionalProperties: false
+      required: [jobId, tipo]
+      description: Corpo publicado pela api em `JobsService.enfileirar`. O estado e a entrada ficam na tabela `jobs`.
+      properties:
+        jobId:
+          type: string
+          format: uuid
+        tipo:
+          $ref: '#/components/schemas/TipoJob'
+    CurriculoGerado:
+      type: object
+      additionalProperties: false
+      required: [jobId, geracaoId, usuarioId, vagaId, curriculoId, scoreInicial, scoreFinal]
+      properties:
+        jobId:
+          type: string
+          format: uuid
+        geracaoId:
+          type: string
+          format: uuid
+        usuarioId:
+          type: string
+          format: uuid
+        vagaId:
+          type: string
+          format: uuid
+        curriculoId:
+          type: string
+          format: uuid
+        scoreInicial:
+          type: number
+          minimum: 0
+          maximum: 100
+        scoreFinal:
+          type: number
+          minimum: 0
+          maximum: 100
+        degradacao:
+          type: array
+          description: Etapas que rodaram em modo degradado, quando houve.
+          items:
+            type: string
+    CurriculoFalhou:
+      type: object
+      additionalProperties: false
+      required: [jobId, geracaoId, usuarioId, vagaId, codigo, tentativas]
+      properties:
+        jobId:
+          type: string
+          format: uuid
+        geracaoId:
+          type: string
+          format: uuid
+        usuarioId:
+          type: string
+          format: uuid
+        vagaId:
+          type: string
+          format: uuid
+        codigo:
+          type: string
+          description: Código estável do erro, o mesmo do Problem Details, sem texto livre nem dado pessoal.
+        tentativas:
+          type: integer
+          minimum: 1
+    OportunidadeRegistrada:
+      type: object
+      additionalProperties: false
+      required: [oportunidadeId, usuarioId, vagaId, origem]
+      properties:
+        oportunidadeId:
+          type: string
+          format: uuid
+        usuarioId:
+          type: string
+          format: uuid
+        vagaId:
+          type: string
+          format: uuid
+        origem:
+          type: string
+          enum: [manual, importacao, copiloto]
+    Sinal:
+      type: object
+      additionalProperties: false
+      required: [id, ocorridoEm, correlacaoId, origem, destino, tipo]
+      description: Contrato do grafo vivo. `origem` e `destino` são ids de nó da lista em `prdal-careers-web/src/demo/topologia.ts`.
+      properties:
+        id:
+          type: string
+        ocorridoEm:
+          type: string
+          format: date-time
+        correlacaoId:
+          type: string
+        origem:
+          type: string
+        destino:
+          type: string
+        tipo:
+          type: string
+          enum: [http, mensagem, llm, interno]
+        rota:
+          type: string
+        status:
+          oneOf:
+            - type: integer
+              description: Código HTTP.
+            - type: string
+              enum: [ok, erro, dlq, circuito_aberto]
+        duracaoMs:
+          type: number
+          minimum: 0
+        job:
+          type: object
+          additionalProperties: false
+          required: [id, tipo, estado]
+          properties:
+            id:
+              type: string
+            tipo:
+              type: string
+            estado:
+              type: string
+              enum: [na_fila, executando, concluido, falhou]
+            etapa:
+              type: integer
+              minimum: 0
+            totalEtapas:
+              type: integer
+              minimum: 1
+        tokens:
+          type: integer
+          minimum: 0
+          description: Contagem acumulada da chamada à LLM.
